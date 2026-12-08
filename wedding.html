@@ -1,4 +1,5 @@
 <title>신원제 ♥ 성두희 결혼합니다.</title>
+<meta name="claude:search" content="A mobile wedding invitation page in soft pink and mauve with Korean serif type. Guests scroll through a cover photo, greeting, calendar with countdown, couple introduction, timeline, photo gallery with fullscreen viewer, venue map with directions, and gift account details. A music button plays a gentle music-box tune. Also known as 모바일 청첩장, e-invitation, wedding card website.">
 <meta name="description" content="2027년 6월 19일 토요일 오후 2시, 대구 퀸벨호텔">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -569,15 +570,110 @@ $('#shareKakao').onclick = async () => {
   copy(CONFIG.shareUrl || location.href, '주소를 복사했어요. 카카오톡에 붙여넣어 주세요');
 };
 
-/* BGM (bgm.mp3 파일이 있을 때만 버튼 노출) */
+/* BGM
+   - 같은 폴더에 bgm.mp3 가 있으면 그 노래를 재생
+   - 없으면 페이지가 직접 연주하는 오르골 배경음악(자작곡, 저작권 걱정 없음)으로 재생
+   - 브라우저 정책상 첫 터치/클릭 이후에 재생이 시작됩니다 */
 (function(){
-  const a = $('#bgm'), wrap = $('#bgmWrap');
-  fetch('bgm.mp3', {method:'HEAD'}).then(r => {
-    if (!r.ok) return;
+  const wrap = $('#bgmWrap'), btn = $('#bgmBtn'), audioEl = $('#bgm'), toastP = $('#bgmToast');
+  let player = null, playing = false, userToggled = false, wantStart = false;
+
+  /* ── 오르골 합성기 (Web Audio) ── */
+  function musicBox(){
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    const ctx = new AC();
+    const master = ctx.createGain(); master.gain.value = 0;
+    const dry = ctx.createGain(); dry.gain.value = 0.8;
+    const wet = ctx.createGain(); wet.gain.value = 0.35;
+    const verb = ctx.createConvolver();
+    const len = ctx.sampleRate * 2.6, ir = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let c = 0; c < 2; c++){ const d = ir.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (Math.random()*2-1) * Math.pow(1 - i/len, 3); }
+    verb.buffer = ir;
+    dry.connect(master); verb.connect(wet); wet.connect(master); master.connect(ctx.destination);
+
+    const BEAT = 60 / 76;                        // 76 bpm, 3/4 박자
+    const hz = m => 440 * Math.pow(2, (m - 69) / 12);
+    function note(t, m, dur, vel, ring){
+      const f = hz(m), g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vel, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur * BEAT + ring);
+      g.connect(dry); g.connect(verb);
+      [[1, 1], [2, 0.22], [3.98, 0.06]].forEach(([mul, amp]) => {
+        const o = ctx.createOscillator(), og = ctx.createGain();
+        o.type = 'sine'; o.frequency.value = f * mul; og.gain.value = amp;
+        o.connect(og); og.connect(g); o.start(t); o.stop(t + dur * BEAT + ring + 0.05);
+      });
+    }
+    // 코드 반주(마디별 3음 아르페지오)와 멜로디: [박 위치, MIDI, 길이(박)]
+    const chords = [[53,60,65],[48,55,64],[50,57,65],[46,53,62],[53,60,65],[43,50,58],[48,55,58],[53,60,65]];
+    const melody = [
+      [[0,81,2],[2,84,1]], [[0,79,2],[2,76,1]], [[0,77,1],[1,81,1],[2,86,1]], [[0,86,2],[2,82,1]],
+      [[0,81,1.5],[1.5,79,.5],[2,77,1]], [[0,79,1],[1,82,1],[2,86,1]], [[0,84,2],[2,76,1]], [[0,77,3]],
+      [[0,84,1],[1,81,1],[2,77,1]], [[0,76,1],[1,79,1],[2,84,1]], [[0,86,2],[2,81,1]], [[0,82,1],[1,81,1],[2,79,1]],
+      [[0,81,2],[2,84,1]], [[0,82,1.5],[1.5,81,.5],[2,79,1]], [[0,79,1],[1,76,1],[2,79,1]], [[0,77,3]],
+    ];
+    const BARS = melody.length, LOOP = BARS * 3 * BEAT;
+    function scheduleLoop(t0){
+      for (let b = 0; b < BARS; b++){
+        const tb = t0 + b * 3 * BEAT, ch = chords[b % 8];
+        ch.forEach((m, i) => note(tb + i * BEAT, m, 1, i ? 0.07 : 0.1, 1.1));
+        melody[b].forEach(([at, m, d]) => note(tb + at * BEAT, m, d, 0.16, 1.7));
+      }
+    }
+    let next = 0, timer = null;
+    function pump(){ while (next < ctx.currentTime + 1.5){ scheduleLoop(next); next += LOOP; } }
+    return {
+      async play(){
+        await ctx.resume();
+        if (!next) next = ctx.currentTime + 0.1;
+        pump(); clearInterval(timer); timer = setInterval(pump, 500);
+        master.gain.cancelScheduledValues(ctx.currentTime);
+        master.gain.setValueAtTime(master.gain.value, ctx.currentTime);
+        master.gain.linearRampToValueAtTime(0.9, ctx.currentTime + 1.2);
+      },
+      pause(){
+        clearInterval(timer);
+        master.gain.cancelScheduledValues(ctx.currentTime);
+        master.gain.setValueAtTime(master.gain.value, ctx.currentTime);
+        master.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.5);
+        setTimeout(() => { if (!playing) ctx.suspend(); }, 550);
+      },
+    };
+  }
+
+  /* ── mp3 플레이어 ── */
+  function mp3(){
+    return { play: () => audioEl.play(), pause: () => audioEl.pause() };
+  }
+
+  async function start(){
+    if (!player || playing) return;
+    try { await player.play(); playing = true; wrap.classList.add('playing'); } catch { /* 재생 거부 시 버튼으로 다시 시도 */ }
+  }
+  function stop(){ if (!player || !playing) return; player.pause(); playing = false; wrap.classList.remove('playing'); }
+
+  function ready(p){
+    player = p; if (!player) return;
     wrap.hidden = false;
-    const t = $('#bgmToast'); setTimeout(()=>t.classList.add('show'), 600); setTimeout(()=>t.classList.remove('show'), 3200);
-    $('#bgmBtn').onclick = () => { if (a.paused){ a.play(); wrap.classList.add('playing'); } else { a.pause(); wrap.classList.remove('playing'); } };
-  }).catch(()=>{});
+    setTimeout(() => toastP.classList.add('show'), 600);
+    setTimeout(() => toastP.classList.remove('show'), 3200);
+    if (wantStart && !userToggled) start();
+  }
+
+  btn.addEventListener('click', () => { userToggled = true; playing ? stop() : start(); });
+  // 첫 터치/클릭 때 자동으로 재생 시작 (음악 버튼으로 끈 경우는 제외)
+  const kick = e => {
+    if (e.target.closest && e.target.closest('#bgmBtn')) return;
+    ['pointerdown','touchstart','keydown'].forEach(ev => removeEventListener(ev, kick, true));
+    if (!userToggled){ wantStart = true; start(); }
+  };
+  ['pointerdown','touchstart','keydown'].forEach(ev => addEventListener(ev, kick, true));
+
+  fetch('bgm.mp3', {method:'HEAD'})
+    .then(r => ready(r.ok ? mp3() : musicBox()))
+    .catch(() => ready(musicBox()));
 })();
 
 /* petals */
